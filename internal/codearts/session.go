@@ -2,6 +2,7 @@ package codearts
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
@@ -107,6 +108,21 @@ func (s *Session) HasRefresh() bool {
 		return false
 	}
 	return s.RefreshToken != "" && len(s.DPoPPrivateJWK) > 0 && s.CodeVerifier != ""
+}
+
+// RefreshTokenExpiresAt 返回 refresh_token（JWT）的**绝对值**到期时间。
+//
+// 华为这套 refresh_token 是「单次使用 + 轮转」的：每次续期都会换一张新的，
+// 但轮转并不延长它的绝对寿命 —— payload 里的 exp 从首次登录起算约 30 天，
+// 到期后只能重新登录（此时续期会回 STS5.1806）。把这个时间暴露给控制台，
+// 就能提前预警，而不是等 STS 过期后才发现续不上了。
+//
+// 返回零值表示：没有 refresh_token、不是可解析的 JWT、或没有 exp 字段。
+func (s *Session) RefreshTokenExpiresAt() time.Time {
+	if s == nil || s.RefreshToken == "" {
+		return time.Time{}
+	}
+	return jwtExpiry(s.RefreshToken)
 }
 
 // UpstreamSessionID 返回该凭据在上游的稳定会话 ID。
@@ -258,6 +274,31 @@ func marshalRaw(v any) json.RawMessage {
 		return nil
 	}
 	return b
+}
+
+// jwtExpiry 从 JWT 的 payload 里取出 exp（unix 秒）。
+//
+// 只做 base64url 解码 + JSON 解析，不校验签名 —— 这里只用于展示「登录态
+// 绝对到期日」，不影响任何鉴权/续期决策，签名校验留给上游。
+func jwtExpiry(tok string) time.Time {
+	parts := strings.Split(tok, ".")
+	if len(parts) < 2 {
+		return time.Time{}
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		// 少数实现会带 '=' padding，回退到标准 URL 编码再试一次。
+		if payload, err = base64.URLEncoding.DecodeString(parts[1]); err != nil {
+			return time.Time{}
+		}
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(claims.Exp, 0)
 }
 
 // parseTime 解析 CodeArts 会话里的时间戳（RFC3339 毫秒）。

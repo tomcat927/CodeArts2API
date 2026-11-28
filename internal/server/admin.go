@@ -45,6 +45,12 @@ func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 			row["domain_id"] = codearts.Mask(a.Session.DomainID)
 			// 永久 AK/SK 没有过期时间，控制台据此显示「永不过期」而不是 1970。
 			row["permanent"] = a.Session.IsPermanent()
+			// 登录态（refresh_token）的绝对到期时间：续期不延长它，到期只能重登。
+			// 控制台据此提前预警，避免用到一半突然续不上（STS5.1806）。
+			if rt := a.Session.RefreshTokenExpiresAt(); !rt.IsZero() {
+				row["rt_expires_at"] = rt.Unix()
+				row["rt_expires_in"] = int(time.Until(rt).Seconds())
+			}
 		}
 		safe = append(safe, row)
 	}

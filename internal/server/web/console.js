@@ -158,6 +158,16 @@
     if (h > 0) return h + " 小时 " + m + " 分";
     return m + " 分 " + (sec%60) + " 秒";
   }
+  // fmtRtDur 给「登录态绝对到期」用的紧凑倒计时：按天/小时/分钟。
+  function fmtRtDur(sec){
+    if (sec === undefined || sec === null) return "—";
+    if (sec <= 0) return "已到期";
+    var d = Math.floor(sec/86400);
+    if (d >= 1) return "剩 " + d + " 天";
+    var h = Math.floor(sec/3600);
+    if (h >= 1) return "剩 " + h + " 小时";
+    return "剩 " + Math.floor((sec%3600)/60) + " 分钟";
+  }
   function fmtNum(n){
     if (n === undefined || n === null) return "—";
     return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -444,6 +454,13 @@
         var left = mk("span", "sub", fmtDur(a.expires_in));
         if (a.expires_in !== undefined && a.expires_in <= 300) left.classList.add("warn-text");
         expCell.appendChild(left);
+        // 登录态（refresh_token）绝对到期：轮转不延长寿命，到期只能重登。
+        if (a.rt_expires_at) {
+          var rt = mk("span", "sub", "登录态 " + fmtShort(a.rt_expires_at) + "（" + fmtRtDur(a.rt_expires_in) + "）");
+          rt.title = "refresh_token 的绝对到期时间，续期不会延长；到期后只能重新登录（STS5.1806）。";
+          if (a.rt_expires_in !== undefined && a.rt_expires_in <= 7 * 86400) rt.classList.add("warn-text");
+          expCell.appendChild(rt);
+        }
       } else {
         expCell.appendChild(mk("span", "mono", "—"));
       }

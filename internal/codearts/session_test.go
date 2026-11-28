@@ -1,6 +1,8 @@
 package codearts
 
 import (
+	"encoding/base64"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -84,5 +86,37 @@ func TestSessionExpiresIn(t *testing.T) {
 	sess := &Session{ExpiresAt: time.Now().Add(30 * time.Minute)}
 	if got := sess.ExpiresIn(); got <= 0 || got > 31*time.Minute {
 		t.Errorf("ExpiresIn = %v，期望约 30 分钟", got)
+	}
+}
+
+// TestRefreshTokenExpiresAt 解析 refresh_token 的绝对到期时间（JWT exp）。
+//
+// 回归背景：refresh_token 轮转不延长绝对寿命，约 30 天后只能重登；
+// 控制台要显示这个到期日做提前预警。
+func TestRefreshTokenExpiresAt(t *testing.T) {
+	exp := time.Date(2026, 12, 27, 10, 59, 11, 0, time.UTC)
+	payload := []byte(`{"exp":` + strconv.FormatInt(exp.Unix(), 10) + `}`)
+	jwt := "aGVhZGVy." + base64.RawURLEncoding.EncodeToString(payload) + ".c2ln"
+
+	cases := []struct {
+		name string
+		rt   string
+		want time.Time
+	}{
+		{"正常 JWT", jwt, exp},
+		{"空 refresh_token", "", time.Time{}},
+		{"不是 JWT", "not-a-jwt", time.Time{}},
+		{"没有 exp", "aGVhZGVy." + base64.RawURLEncoding.EncodeToString([]byte(`{"iat":1}`)) + ".c2ln", time.Time{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := (&Session{RefreshToken: c.rt}).RefreshTokenExpiresAt()
+			if !got.Equal(c.want) {
+				t.Errorf("RefreshTokenExpiresAt = %v，期望 %v", got, c.want)
+			}
+		})
+	}
+	if got := (*Session)(nil).RefreshTokenExpiresAt(); !got.IsZero() {
+		t.Errorf("nil Session 应返回零值，实际 %v", got)
 	}
 }
