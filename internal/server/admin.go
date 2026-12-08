@@ -36,6 +36,9 @@ func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 			"credit_expiring":     a.CreditExpiring,
 			"credit_reset_date":   a.CreditResetDate,
 			"credit_refreshed_at": a.CreditRefreshedAt,
+			// 积分耗尽标记：控制台据此显示「额度耗尽」并可提示去领券；
+			// 账号同时被 Enabled=false，恢复后由积分刷新自动清除。
+			"credit_exhausted": a.CreditExhausted,
 		}
 		if a.Session != nil {
 			row["access_key"] = codearts.Mask(a.Session.AccessKey)

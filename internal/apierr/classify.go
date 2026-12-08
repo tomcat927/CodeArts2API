@@ -12,6 +12,7 @@ import (
 // 标签含义：
 //   - moderation      内容审核拒绝（上游 403 ModelArts.81011，请求侧，不换号）
 //   - client_request  请求本身非法（参数越界 / 模态不符 / tools 超长，不换号）
+//   - credit_exhausted 账号积分耗尽（TM.00001050，账号侧，应换号并退出轮转）
 //   - credentials     账号凭据失效（需重新登录）
 //   - no_account      账号池为空
 //   - network         网络层抖动（连接中断 / 单次超时，不计账号故障）
@@ -49,6 +50,11 @@ func Classify(err error) string {
 	}
 	if codearts.IsContentModerationError(err) {
 		return "moderation"
+	}
+	// 积分耗尽必须先于 transient / client_request：它是账号侧问题，
+	// 换号有用，绝不能归到 transient（不换号）或 client_request（不记账号）。
+	if codearts.IsCreditExhausted(err) {
+		return "credit_exhausted"
 	}
 	if codearts.IsTransientUpstream(err) {
 		return "transient"

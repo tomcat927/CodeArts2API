@@ -2,6 +2,7 @@ package codearts
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -175,5 +176,45 @@ func TestIsTransientUpstream(t *testing.T) {
 		if got := IsTransientUpstream(c.err); got != c.want {
 			t.Errorf("%s: IsTransientUpstream = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// TestIsCreditExhausted 积分耗尽（TM.00001050）必须单独识别。
+//
+// 2026-12-08 线上：hw086694980251910 剩余积分 0，400 被当成 client_request
+// 直接返回，既不换号也不记账号，导致该号一直命中、请求必 400。
+func TestIsCreditExhausted(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"积分耗尽（实测）", &UpstreamError{Status: http.StatusBadRequest,
+			Message: `400: {"error_code":"TM.00001050","error_msg":"您的积分已耗尽，请关注活动积分领取活动或者升级套餐"}`}, true},
+		{"并发上限不是耗尽", &UpstreamError{Status: http.StatusBadRequest,
+			Message: "TM.00001041 concurrent limit"}, false},
+		{"普通 400 参数错误", &UpstreamError{Status: http.StatusBadRequest,
+			Message: "max_tokens too large"}, false},
+		{"nil", nil, false},
+	}
+	for _, c := range cases {
+		if got := IsCreditExhausted(c.err); got != c.want {
+			t.Errorf("%s: IsCreditExhausted = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestCreditExhaustedNotClientRequest 积分耗尽虽用 400 表达，但绝不能归为
+// 请求侧错误（否则 withAccountRetry 直接返回、不换号）。同时必须能从包装后的
+// 错误里识别出来。
+func TestCreditExhaustedNotClientRequest(t *testing.T) {
+	e := &UpstreamError{Status: http.StatusBadRequest,
+		Message: `{"error_code":"TM.00001050","error_msg":"您的积分已耗尽"}`}
+	if IsClientRequestError(e) {
+		t.Error("积分耗尽被误判为 client_request")
+	}
+	wrapped := fmt.Errorf("chat 失败: %w", e)
+	if !IsCreditExhausted(wrapped) {
+		t.Error("包装后的积分耗尽未被识别")
 	}
 }

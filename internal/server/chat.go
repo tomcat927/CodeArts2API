@@ -358,6 +358,18 @@ func (s *Server) withAccountRetry(ctx context.Context, timeout time.Duration, fn
 			}
 			continue
 		}
+		// 积分耗尽（TM.00001050）：账号侧问题，换号有用。标记该号退出轮转，
+		// 继续下一个号（不是直接返回，否则一个没额度的号就会把请求打死）。
+		// 2026-12-08 线上：hw086694980251910 剩余积分 0，此前被当 client_request
+		// 直接返回，导致「每次都 400 且不换号」。
+		if codearts.IsCreditExhausted(err) {
+			s.Store.MarkCreditExhausted(acct.ID, err.Error())
+			s.persist()
+			if i == attempts-1 {
+				break
+			}
+			continue
+		}
 		// 请求本身非法（参数越界 / 模型未注册 / tools 超长）：换哪个账号都一样，
 		// 不是账号故障。计入失败会让任意客户端发错一次参数就把健康账号标成 error，
 		// 还会累加 failures 触发熔断。直接返回，让客户端去改请求。

@@ -39,6 +39,10 @@ func TestClassify(t *testing.T) {
 			Message: "406: InferHub.001001020.406 The request model is not multimodal",
 		}, "client_request"},
 		{"凭据失效", &codearts.CredentialsError{Account: "a", Reason: "已过期"}, "credentials"},
+		{"积分耗尽（TM.00001050）", &codearts.UpstreamError{
+			Status:  http.StatusBadRequest,
+			Message: `{"error_code":"TM.00001050","error_msg":"您的积分已耗尽"}`,
+		}, "credit_exhausted"},
 		{"账号池为空", NoAccount, "no_account"},
 		{"上游 429", &codearts.UpstreamError{Status: http.StatusTooManyRequests, Message: "slow down"}, "transient"},
 		{"上游 503", &codearts.UpstreamError{Status: http.StatusServiceUnavailable}, "transient"},

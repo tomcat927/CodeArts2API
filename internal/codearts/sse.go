@@ -238,6 +238,34 @@ var credentialCodes = []string{
 	"invalid_grant",
 }
 
+// creditExhaustedCodes 是「账号积分/额度已耗尽」的业务码。
+//
+// TM.00001050 = 您的积分已耗尽（HTTP 400）。它虽然用 400 表达，但成因在**账号侧**
+// （这个号没额度了），换账号有用、重登无效、也不是请求参数问题。
+//
+// 2026-12-08 线上：hw086694980251910 剩余积分 0，因 IsClientRequestError 默认
+// 把 400 当请求侧错误，既不换号重试也不计账号故障，导致它一直留在轮转池里，
+// 每次命中都必然 400，把客户端打穿。必须单独识别：换号 + 标记该号退出轮转。
+var creditExhaustedCodes = []string{
+	"TM.00001050",
+}
+
+// IsCreditExhausted 报告上游是否因**该账号积分/额度耗尽**而拒绝。
+//
+// 调用方应据此把该账号暂时退出轮转（并换号重试），而不是当成请求参数错误。
+func IsCreditExhausted(err error) bool {
+	ue := asUpstreamError(err)
+	if ue == nil {
+		return false
+	}
+	for _, code := range creditExhaustedCodes {
+		if strings.Contains(ue.Message, code) {
+			return true
+		}
+	}
+	return false
+}
+
 // moderationMarkers 是「内容审核拒绝」的特征串。
 //
 // 实测两种形态（2026-11-01，向 kimi-k2.6-vl 上传图片）：
@@ -298,6 +326,12 @@ func IsClientRequestError(err error) bool {
 		return false
 	}
 	if IsEmptyRejection(ue) {
+		return false
+	}
+	// 积分耗尽 / 凭据类错误码哪怕用 400 表达，也不是请求参数问题：
+	// 前者换号有用（该号没额度），后者要重新登录。必须排除，否则会被
+	// 当成 client_request 直接返回，既不管账号也不换号。
+	if IsCreditExhausted(ue) {
 		return false
 	}
 	for _, code := range credentialCodes {

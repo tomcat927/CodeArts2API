@@ -171,3 +171,48 @@ func TestSetAccountCredit(t *testing.T) {
 		t.Error("不存在的账号应返回 false")
 	}
 }
+
+// TestNextAccountSkipsCreditExhausted 积分耗尽的账号必须被 NextAccount 跳过，
+// 且 MarkCreditExhausted 同时停用它。额度恢复后 SetAccountCredit 应清标记并重新启用。
+//
+// 2026-12-08 线上：hw086694980251910 remaining=0 仍留在轮转内，每次命中必 400。
+func TestNextAccountSkipsCreditExhausted(t *testing.T) {
+	st := newScheduleStore(t, 2)
+	// 把 a 标成积分耗尽
+	st.MarkCreditExhausted("a", "TM.00001050 积分耗尽")
+	a := st.Account("a")
+	if a == nil || !a.CreditExhausted || a.Enabled {
+		t.Fatalf("MarkCreditExhausted 后 a 状态不对: %+v", a)
+	}
+	// 连续取号，绝不应命中 a
+	for i := 0; i < 6; i++ {
+		got := st.NextAccount()
+		if got == nil {
+			t.Fatalf("第 %d 次取号返回 nil（应命中 b）", i)
+		}
+		if got.ID == "a" {
+			t.Fatalf("第 %d 次命中了积分耗尽的 a", i)
+		}
+	}
+}
+
+// TestCreditExhaustedRestoredByCreditRefresh 积分恢复（如领新券）后，
+// 后台刷新写回积分时应自动清标记并重新启用该账号。
+func TestCreditExhaustedRestoredByCreditRefresh(t *testing.T) {
+	st := newScheduleStore(t, 1)
+	st.MarkCreditExhausted("a", "耗尽")
+	ok := st.SetAccountCredit("a", &codearts.CreditInfo{
+		Available: true, Remaining: 500, Expiring: 0, ResetDate: "2026-12-31",
+	})
+	if !ok {
+		t.Fatal("SetAccountCredit 返回 false")
+	}
+	a := st.Account("a")
+	if a.CreditExhausted || !a.Enabled {
+		t.Fatalf("积分恢复后应清标记并启用，实际: exhausted=%v enabled=%v",
+			a.CreditExhausted, a.Enabled)
+	}
+	if got := st.NextAccount(); got == nil || got.ID != "a" {
+		t.Fatalf("恢复后应重新参与轮转，实际: %+v", got)
+	}
+}

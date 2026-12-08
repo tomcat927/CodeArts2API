@@ -347,6 +347,12 @@ type Account struct {
 	CreditExpiring    float64 `json:"credit_expiring,omitempty"`
 	CreditResetDate   string  `json:"credit_reset_date,omitempty"`
 	CreditRefreshedAt int64   `json:"credit_refreshed_at,omitempty"`
+
+	// CreditExhausted 表示该账号积分/额度已耗尽（上游 TM.00001050 实测）。
+	//
+	// 标记后 NextAccount 跳过它，避免每次命中必然 400；后台积分刷新循环
+	// 发现剩余额度恢复（如领了新券）会自动清除该标记并重新参与轮转。
+	CreditExhausted bool `json:"credit_exhausted,omitempty"`
 }
 
 // IdentityKey 返回账号的稳定身份键，供账号池去重与控制台合并使用。

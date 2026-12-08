@@ -692,6 +692,11 @@ func (s *Store) NextAccount() *codearts.Account {
 		if !a.Enabled {
 			continue
 		}
+		// 积分耗尽的账号：上游必然回 TM.00001050，选中它只会白打一次 400。
+		// 后台积分刷新（SetAccountCredit）在额度恢复时会清掉该标记。
+		if a.CreditExhausted {
+			continue
+		}
 		if fallback == nil || a.Failures < fallback.Failures {
 			fallback = a
 		}
@@ -739,6 +744,10 @@ func (s *Store) nextProbeAccount(now int64) *codearts.Account {
 		if !a.Enabled || a.Failures == 0 || a.CooldownUntil > now {
 			continue
 		}
+		// 积分耗尽的号探测也没用（仍会 400），等积分刷新清标记再参与。
+		if a.CreditExhausted {
+			continue
+		}
 		if s.inFlight[a.ID] > 0 {
 			continue
 		}
@@ -759,6 +768,10 @@ func (s *Store) nextExpiringAccount() *codearts.Account {
 	pool := make([]*codearts.Account, 0, len(s.st.Accounts))
 	for _, a := range s.st.Accounts {
 		if !a.Enabled || a.Failures != 0 {
+			continue
+		}
+		// 积分耗尽的号不能进到期池（挑它必 400）。
+		if a.CreditExhausted {
 			continue
 		}
 		// 冷却中的账号连「到期积分池」也不能进：失败后的半开探测由普通轮询负责，
@@ -881,6 +894,29 @@ func (s *Store) SetAccountSession(id string, sess *codearts.Session) bool {
 	return false
 }
 
+// MarkCreditExhausted 把账号标记为「积分耗尽」并停用，使其退出轮转。
+//
+// 面向上游 TM.00001050 的实证：该号没额度了，选中它必然 400。这里同时置
+// CreditExhausted 与 Enabled=false（双重保险，且控制台可见）。这是**可逆**的：
+// 后台积分刷新循环（SetAccountCredit）一旦发现剩余额度恢复，会清掉标记，
+// 运营也可在控制台手动重新启用。
+func (s *Store) MarkCreditExhausted(id, note string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.st.Accounts {
+		if a.ID != id {
+			continue
+		}
+		a.CreditExhausted = true
+		a.Enabled = false
+		a.LastUsed = time.Now().Unix()
+		if note != "" {
+			a.LastErr = note
+		}
+		return
+	}
+}
+
 // MarkAccountResult 记录一次账号调用结果。
 //
 // 注意：note 只写入 LastErr / 清空，**永不覆盖 a.Note** —— Note 是用户设置的
@@ -980,6 +1016,13 @@ func (s *Store) SetAccountCredit(id string, info *codearts.CreditInfo) bool {
 		a.CreditExpiring = info.Expiring
 		a.CreditResetDate = info.ResetDate
 		a.CreditRefreshedAt = time.Now().Unix()
+		// 额度恢复（如领了新券 / 活动积分到账）时解除耗尽标记并重新启用，
+		// 让账号自动回到轮转，无需人工干预。只有确认有剩余额度才恢复。
+		if a.CreditExhausted && info.Available && info.Remaining > 0 {
+			a.CreditExhausted = false
+			a.Enabled = true
+			a.LastErr = ""
+		}
 		return true
 	}
 	return false
