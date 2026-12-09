@@ -67,13 +67,31 @@ func (s *Server) RunDailyClaim(ctx context.Context) {
 	}
 	today := now.Format("2006-01-02")
 	for _, a := range s.Store.Accounts() {
-		if !a.Enabled || a.LastClaimDate == today {
+		if a.LastClaimDate == today {
+			continue
+		}
+		// 停用号也要照常领取：领取是「回血」通道（每日签到送积分），
+		// 停用只代表退出请求调度，不能连领取也停掉——否则积分耗尽的号
+		// 永远领不到分，也就永远回不来。
+		// 但停用号每天最多尝试一次：失败不写 LastClaimDate，若不加这条限制，
+		// 一个登不上的死号会被每 5 分钟重试一次、刷屏又白耗。
+		if !a.Enabled && attemptedToday(a.LastClaimAt, now) {
 			continue
 		}
 		if _, err := s.ClaimForAccount(ctx, a, today); err != nil {
 			log.Printf("账号 %s 自动领取活动福利失败: %s", a.DisplayName(), codearts.DescribeClaimError(err))
 		}
 	}
+}
+
+// attemptedToday 报告时间戳 ts（Unix 秒，0 表示从未尝试）是否落在 now 的同一天。
+// 用于给停用号「每天最多尝试一次领取」做去重（成功与否都算尝试过）。
+func attemptedToday(ts int64, now time.Time) bool {
+	if ts == 0 {
+		return false
+	}
+	t := time.Unix(ts, 0)
+	return t.Year() == now.Year() && t.YearDay() == now.YearDay()
 }
 
 // claimWindowOpen 报告当前是否已过每日领取时刻。

@@ -48,7 +48,11 @@ func (s *Server) RefreshAccountCredits(ctx context.Context) int {
 		if ctx.Err() != nil {
 			return ok
 		}
-		if !a.Enabled {
+		// 停用号也要刷新积分快照：积分耗尽的号停用后，只有靠积分刷新
+		// 发现额度恢复（如每日签到到账）才能清标记、自动重新启用；否则它会
+		// 永远停用。只刷新「启用」或「积分耗尽」的号，避免对因其它原因
+		// （人工停用 / 凭据失效）停用的号反复打上游。
+		if !a.Enabled && !a.CreditExhausted {
 			continue
 		}
 		// 走 creditFor 的 60 秒短缓存：控制台刚查过的账号不再打上游
