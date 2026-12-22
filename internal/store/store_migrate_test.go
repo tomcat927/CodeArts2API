@@ -120,6 +120,44 @@ func TestOpenMigratesV2SetsModerationSoftReply(t *testing.T) {
 	})
 }
 
+// TestOpenMigratesV3SetsModerationRotateRetry v3 → v4：ModerationRotateRetry 是
+// 后加的 bool 开关，老文件缺字段会被 unmarshal 成零值 false（关闭），迁移必须
+// 显式置真。v4 文件里用户显式关闭的值不能被迁移覆盖。
+func TestOpenMigratesV3SetsModerationRotateRetry(t *testing.T) {
+	t.Run("v3 文件迁移后默认开启", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "v3.json")
+		v3 := `{"version":3,"accounts":[],"keys":[],"settings":{},"stats":{},"logs":[]}`
+		if err := os.WriteFile(path, []byte(v3), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open v3 文件失败: %v", err)
+		}
+		if !st.Settings().ModerationRotateRetry {
+			t.Error("v3 迁移后 ModerationRotateRetry 应默认开启")
+		}
+		if st.st.Version != StateVersion {
+			t.Errorf("迁移后 Version = %d，期望 %d", st.st.Version, StateVersion)
+		}
+	})
+
+	t.Run("v4 显式关闭保持关闭", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "v4.json")
+		v4 := `{"version":4,"accounts":[],"keys":[],"settings":{"moderation_rotate_retry":false},"stats":{},"logs":[]}`
+		if err := os.WriteFile(path, []byte(v4), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open v4 文件失败: %v", err)
+		}
+		if st.Settings().ModerationRotateRetry {
+			t.Error("v4 显式关闭的 ModerationRotateRetry 不应被覆盖")
+		}
+	})
+}
+
 // TestOpenRejectsFutureVersion 版本高于本程序时必须报错：
 // 否则旧程序会把不认识的字段静默丢掉，再落盘就造成数据损坏。
 func TestOpenRejectsFutureVersion(t *testing.T) {

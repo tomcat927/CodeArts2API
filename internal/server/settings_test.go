@@ -113,6 +113,19 @@ func TestSanitizedSettingsModerationSoftReply(t *testing.T) {
 	if !s.Store.Settings().ModerationSoftReply {
 		t.Error("POST moderation_soft_reply=true 未生效")
 	}
+
+	// moderation_rotate_retry：白名单 + POST 往返（v0.1.17 起）。
+	if sanitizedSettings(store.DefaultSettings())["moderation_rotate_retry"] != true {
+		t.Error("设置白名单缺 moderation_rotate_retry 字段")
+	}
+	postSettings(t, s, `{"moderation_rotate_retry":false}`)
+	if s.Store.Settings().ModerationRotateRetry {
+		t.Error("POST moderation_rotate_retry=false 未生效")
+	}
+	postSettings(t, s, `{"moderation_rotate_retry":true}`)
+	if !s.Store.Settings().ModerationRotateRetry {
+		t.Error("POST moderation_rotate_retry=true 未生效")
+	}
 }
 
 // TestSanitizedSettingsHidesAdminPassword 下发给前端的设置里不能出现密码本体。

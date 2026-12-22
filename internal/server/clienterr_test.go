@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"codearts2api/internal/codearts"
+	"codearts2api/internal/store"
 )
 
 // clientRequestErr 模拟上游对非法参数返回的业务错误。
@@ -130,29 +131,61 @@ func moderationErr() error {
 }
 
 // TestContentModerationKeepsAccountHealthy 回归：内容审核拒绝属于请求侧，
-// 既不计入账号故障，也不该换号重试。
+// 绝不计入账号故障（2026-11-01 线上：一张敏感图片把 7 个账号里 6 个标成 error）。
 //
-// 线上现象（2026-11-01）：同一张被判敏感的图片让 7 个账号里 6 个被标成 error。
+// 换号重试语义（v0.1.17 起）：默认开启换号重试（文本审核是否存在账号差异 /
+// 非确定性未复测，用线上 attempts 数据验证），仍被拒才返回；关闭开关则只试一次。
 func TestContentModerationKeepsAccountHealthy(t *testing.T) {
-	s := newTestServer(t, 2, 3)
+	restore := waitRetry
+	waitRetry = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { waitRetry = restore })
 
-	var attempts int
-	_, _, err := s.withAccountRetry(context.Background(), 5*time.Second,
-		func(context.Context, *codearts.Account) error {
-			attempts++
-			return moderationErr()
-		})
-	if err == nil {
-		t.Fatal("应返回错误给客户端")
-	}
-	if attempts != 1 {
-		t.Errorf("审核拒绝被换号重试了 %d 次，期望只尝试 1 次", attempts)
-	}
-	for _, id := range []string{"a", "b"} {
-		acct := s.Store.Account(id)
-		if acct.Failures != 0 || acct.Status != "ok" {
-			t.Errorf("账号 %s 被审核拒绝计入故障: failures=%d status=%q",
-				id, acct.Failures, acct.Status)
+	t.Run("默认换号重试", func(t *testing.T) {
+		s := newTestServer(t, 2, 3)
+
+		var attempts int
+		_, _, err := s.withAccountRetry(context.Background(), 5*time.Second,
+			func(context.Context, *codearts.Account) error {
+				attempts++
+				return moderationErr()
+			})
+		if err == nil {
+			t.Fatal("应返回错误给客户端")
 		}
-	}
+		if attempts != 3 {
+			t.Errorf("审核拒绝应换号重试到上限，实际尝试 %d 次，期望 3", attempts)
+		}
+		for _, id := range []string{"a", "b"} {
+			acct := s.Store.Account(id)
+			if acct.Failures != 0 || acct.Status != "ok" {
+				t.Errorf("账号 %s 被审核拒绝计入故障: failures=%d status=%q",
+					id, acct.Failures, acct.Status)
+			}
+		}
+	})
+
+	t.Run("关闭换号重试则只试一次", func(t *testing.T) {
+		s := newTestServer(t, 2, 3)
+		s.Store.UpdateSettings(func(st *store.Settings) { st.ModerationRotateRetry = false })
+
+		var attempts int
+		_, _, err := s.withAccountRetry(context.Background(), 5*time.Second,
+			func(context.Context, *codearts.Account) error {
+				attempts++
+				return moderationErr()
+			})
+		if err == nil {
+			t.Fatal("应返回错误给客户端")
+		}
+		if attempts != 1 {
+			t.Errorf("关闭换号重试后仍尝试了 %d 次，期望 1", attempts)
+		}
+		for _, id := range []string{"a", "b"} {
+			acct := s.Store.Account(id)
+			if acct.Failures != 0 || acct.Status != "ok" {
+				t.Errorf("账号 %s 被审核拒绝计入故障: failures=%d status=%q",
+					id, acct.Failures, acct.Status)
+			}
+		}
+	})
 }

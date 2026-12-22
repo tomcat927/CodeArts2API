@@ -76,6 +76,14 @@ type Settings struct {
 	// 两种情况下请求日志都记为「审核」分类的失败（err_class=moderation），
 	// 统计口径不变；提示文本见 server 包的 moderationNotice。
 	ModerationSoftReply bool `json:"moderation_soft_reply"`
+	// ModerationRotateRetry 允许在审核拒绝后**换号重试**（默认开启）。
+	//
+	// docs/UPSTREAM.md §8 的旧结论「换号同样被拒」是 2026-11-01 对图片审核
+	// （ModelArts.81011 + Input image）的单点实测；纯文本模板话术拒绝的机制
+	// 未复测，可能存在账号差异或非确定性 —— 重试成本极低（至多 attempts-1 次
+	// 白烧），日志的 attempts 会如实记录重试次数，线上数据足以回答「审核到底
+	// 是不是确定性的」。重试仍被拒时走 ModerationSoftReply 兜底。
+	ModerationRotateRetry bool `json:"moderation_rotate_retry"`
 	// ClaimAfterHour / ClaimAfterMinute 是每天开始领取的本地时刻。
 	// 运营活动的权益按自然日刷新，所以默认 00:05 领。
 	ClaimAfterHour   int `json:"claim_after_hour"`
@@ -137,7 +145,8 @@ type Stats struct {
 // v1 → v2：新增 Settings.CreditPriority。bool 零值是 false，老文件缺字段
 // 会被 unmarshal 成「关闭」，所以在迁移里显式置真 —— 该功能默认开启。
 // v2 → v3：同理，新增 Settings.ModerationSoftReply（审核软失败，默认开启）。
-const StateVersion = 3
+// v3 → v4：同理，新增 Settings.ModerationRotateRetry（审核换号重试，默认开启）。
+const StateVersion = 4
 
 // State 是全部持久化状态。
 type State struct {
@@ -200,15 +209,18 @@ func DefaultSettings() Settings {
 		// 审核软失败默认开启：Agent 客户端把 4xx 当不可恢复错误，
 		// 一次审核拒绝就终止任务；软回复让 agent 能收到提示并自行改写重试。
 		ModerationSoftReply: true,
-		ClaimAfterHour:      0,
-		ClaimAfterMinute:    5,
-		WriteBackToIDE:      true,
-		LiveTTLSeconds:      10,
-		PluginName:          codearts.PluginName,
-		PluginVersion:       codearts.PluginVersion,
-		IDEName:             codearts.IDEName,
-		IDEVersion:          codearts.IDEVersion,
-		Language:            "zh-cn",
+		// 审核换号重试默认开启：文本审核的账号差异 / 非确定性未复测，
+		// 重试成本低，日志 attempts 足以验证旧结论是否仍然成立。
+		ModerationRotateRetry: true,
+		ClaimAfterHour:        0,
+		ClaimAfterMinute:      5,
+		WriteBackToIDE:        true,
+		LiveTTLSeconds:        10,
+		PluginName:            codearts.PluginName,
+		PluginVersion:         codearts.PluginVersion,
+		IDEName:               codearts.IDEName,
+		IDEVersion:            codearts.IDEVersion,
+		Language:              "zh-cn",
 	}
 }
 
@@ -256,6 +268,9 @@ func (s *Store) migrate() error {
 		case 2:
 			s.st.Settings.ModerationSoftReply = true
 			s.st.Version = 3
+		case 3:
+			s.st.Settings.ModerationRotateRetry = true
+			s.st.Version = 4
 		default:
 			return fmt.Errorf("状态文件版本 %d 无法迁移", s.st.Version)
 		}

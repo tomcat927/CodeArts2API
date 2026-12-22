@@ -472,10 +472,16 @@
 
           <div class="settings-group">
             <h3>审核拒绝</h3>
+            <label class="check" for="sModerationRotateRetry">
+              <input type="checkbox" id="sModerationRotateRetry">
+              <span>审核拒绝时自动换号重试
+                <span class="check-hint">上游审核拒绝（403）后，网关自动换下一个账号重试（每次间隔 1 秒，受「最大重试次数」约束，不计账号故障）。若审核存在账号差异或非确定性，重试即可救回；确实全部被拒才走下面的软失败兜底。重试次数看日志的「耗时·N次」。</span>
+              </span>
+            </label>
             <label class="check" for="sModerationSoftReply">
               <input type="checkbox" id="sModerationSoftReply">
               <span>审核拒绝时返回网关提示（软失败）
-                <span class="check-hint">上游内容审核拒绝（403）时，不再回 400 错误，而是返回一条 200 的网关提示文本（说明请求未送达模型、请改写可疑内容后重试）。Agent 类客户端把 4xx 当不可恢复错误，一次审核拒绝就会中断整个任务；开启后对话得以继续。请求日志仍按「审核」分类记录失败。</span>
+                <span class="check-hint">换号重试仍被拒时，不再回 400 错误，而是返回一条 200 的网关提示文本（说明请求未送达模型、请改写可疑内容后重试）。Agent 类客户端把 4xx 当不可恢复错误；开启后至少能拿到明确提示而不是报错。请求日志仍按「审核」分类记录失败。</span>
               </span>
             </label>
           </div>

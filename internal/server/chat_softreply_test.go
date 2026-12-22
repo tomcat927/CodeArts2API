@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"codearts2api/internal/codearts"
 	"codearts2api/internal/registry"
@@ -206,7 +208,123 @@ func TestModerationSoftReplyAnthropicStreaming(t *testing.T) {
 	}
 }
 
-// TestModerationSoftReplyDisabled 关闭开关后维持旧语义：400 invalid_request_error。
+// TestModerationRotateRetryRotatesAndSoftFails 换号重试默认开启：两个账号先后
+// 被审核拒绝 → 重试发生（tried=2）→ 全被拒 → 软失败兜底；账号不被标故障。
+func TestModerationRotateRetryRotatesAndSoftFails(t *testing.T) {
+	restore := waitRetry
+	waitRetry = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { waitRetry = restore })
+
+	s := newSoftReplyServer(t)
+	s.Store.UpsertAccount(&codearts.Account{
+		ID: "b", Name: "acct-b", Enabled: true, Status: "ok",
+		Session: &codearts.Session{
+			AccessKey: "akb", SecretKey: "skb",
+			CredentialKind: codearts.CredentialKindAKSK,
+		},
+	})
+	s.Store.UpdateSettings(func(st *store.Settings) { st.MaxRetries = 3 })
+
+	rec := httptest.NewRecorder()
+	s.withAuth(s.handleChatCompletions)(rec, softReplyRequest("/v1/chat/completions", fmt.Sprintf(chatBody, "false")))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200（全部被拒后软失败）；body: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), moderationNotice) {
+		t.Error("body 应包含网关提示文本")
+	}
+	entry := s.Store.Logs(1)[0]
+	// 账号不被标故障，所以轮转池始终有号，attempts 一直打满 MaxRetries=3；
+	// 真正要守的不变量是「每个被拒账号 failures==0」（见下方断言）。
+	if entry.Attempts != 3 {
+		t.Errorf("attempts = %d，期望 3（打满 MaxRetries）", entry.Attempts)
+	}
+	if entry.ErrClass != "moderation" {
+		t.Errorf("err_class = %q，期望 moderation", entry.ErrClass)
+	}
+	for _, id := range []string{"a", "b"} {
+		if acct := s.Store.Account(id); acct == nil || acct.Failures != 0 {
+			t.Errorf("账号 %s 被计入故障: %+v", id, acct)
+		}
+	}
+}
+
+// TestModerationRotateRetrySecondAccountSucceeds 第一个账号被审核拒绝、
+// 换号后成功 —— 客户端应拿到**真回复**而不是提示文本。
+func TestModerationRotateRetrySecondAccountSucceeds(t *testing.T) {
+	restore := waitRetry
+	waitRetry = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { waitRetry = restore })
+
+	s := newSoftReplyServer(t)
+	s.Store.UpsertAccount(&codearts.Account{
+		ID: "b", Name: "acct-b", Enabled: true, Status: "ok",
+		Session: &codearts.Session{
+			AccessKey: "akb", SecretKey: "skb",
+			CredentialKind: codearts.CredentialKindAKSK,
+		},
+	})
+	s.Store.UpdateSettings(func(st *store.Settings) { st.MaxRetries = 3 })
+
+	// 账号 a 的 AK 出现在请求签名里：fake transport 按 AK 分流 ——
+	// a 回审核拒绝，b 回正常补全。
+	s.Up.HTTP.Transport = probeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		auth := r.Header.Get("Authorization")
+		// 签名头形如 `SDK-HMAC-SHA256 Access=aka, ...`；newAdminTestServer 的
+		// 账号 AK 就是 "aka" / "akb"。
+		if strings.Contains(auth, "aka") {
+			return probeFakeResponse(r, http.StatusForbidden, moderationBody), nil
+		}
+		body := `{"id":"chatcmpl-ok","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"正常回复"},"finish_reason":"stop"}]}`
+		return probeFakeResponse(r, http.StatusOK, body), nil
+	})
+
+	rec := httptest.NewRecorder()
+	s.withAuth(s.handleChatCompletions)(rec, softReplyRequest("/v1/chat/completions", fmt.Sprintf(chatBody, "false")))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200；body: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应解析失败: %v", err)
+	}
+	if len(resp.Choices) == 0 || resp.Choices[0].Message.Content != "正常回复" {
+		t.Errorf("换号成功后应拿到真回复，得到 %s", rec.Body.String())
+	}
+}
+
+// TestModerationRotateRetryDisabled 关闭换号重试后：只试一次就软失败。
+func TestModerationRotateRetryDisabled(t *testing.T) {
+	s := newSoftReplyServer(t)
+	s.Store.UpsertAccount(&codearts.Account{
+		ID: "b", Name: "acct-b", Enabled: true, Status: "ok",
+		Session: &codearts.Session{
+			AccessKey: "akb", SecretKey: "skb",
+			CredentialKind: codearts.CredentialKindAKSK,
+		},
+	})
+	s.Store.UpdateSettings(func(st *store.Settings) { st.ModerationRotateRetry = false })
+
+	rec := httptest.NewRecorder()
+	s.withAuth(s.handleChatCompletions)(rec, softReplyRequest("/v1/chat/completions", fmt.Sprintf(chatBody, "false")))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200；body: %s", rec.Code, rec.Body.String())
+	}
+	if got := s.Store.Logs(1)[0].Attempts; got != 1 {
+		t.Errorf("attempts = %d，期望 1（关闭换号重试后不轮转）", got)
+	}
+}
+
+// TestModerationSoftReplyDisabled 关闭软失败开关后维持旧语义：400 invalid_request_error。
 func TestModerationSoftReplyDisabled(t *testing.T) {
 	s := newSoftReplyServer(t)
 	s.Store.UpdateSettings(func(st *store.Settings) { st.ModerationSoftReply = false })

@@ -30,10 +30,11 @@ type chatRequest struct {
 
 // moderationNotice 是「审核软失败」时注入给客户端的提示文本。
 //
-// 它不是模型输出：请求根本没送达上游。文案必须满足三点 ——
-// 让人一眼看出这不是模型回答；说清「原样重试同样被拒，别浪费尝试」；
-// 给出可操作的下一步（改写可疑内容 / 拆小任务）。
-const moderationNotice = "【网关提示，不是模型回答】本次请求被上游内容审核拒绝（HTTP 403），没有送达模型。该拦截由请求内容决定：换账号或原样重试同样会被拒。常见诱因：对话里恰好包含敏感内容（整页网页原文、日志、报错样本、图片等）。请改写或删减最近一条消息里的可疑内容后再试；定位不了就拆小任务或另开会话。"
+// 它不是模型输出：请求根本没送达上游。文案必须满足四点 ——
+// 让人一眼看出这不是模型回答；说清网关已自动换号重试仍被拒；
+// 说清「原样重试同样被拒，别浪费尝试」；给出可操作的下一步
+// （改写可疑内容 / 拆小任务）。
+const moderationNotice = "【网关提示，不是模型回答】本次请求被上游内容审核拒绝（HTTP 403），没有送达模型。网关已自动换号重试仍被拒——该拦截由请求内容决定，原样重试同样会被拒。常见诱因：对话里恰好包含敏感内容（整页网页原文、日志、报错样本、图片等）。请改写或删减最近一条消息里的可疑内容后再试；定位不了就拆小任务或另开会话。"
 
 // moderationNoticeLen 是提示文本的字符数（写请求日志的 outLen 用）。
 var moderationNoticeLen = len([]rune(moderationNotice))
@@ -351,6 +352,9 @@ const (
 	transientBaseWait = time.Second
 	// transientMaxWait 是单次退避上限。
 	transientMaxWait = 3 * time.Second
+	// moderationRetryWait 是审核拒绝换号重试前的固定等待。
+	// 审核不是并发/限流问题，退避只为避开上游对相同内容可能的短窗缓存。
+	moderationRetryWait = time.Second
 )
 
 // transientBackoff 返回第 n 次临时性故障后的退避时长（n 从 1 开始）：
@@ -442,6 +446,20 @@ func (s *Server) withAccountRetry(ctx context.Context, timeout time.Duration, fn
 			}
 			transientWaits++
 			if err := waitRetry(ctx, transientBackoff(transientWaits)); err != nil {
+				return used, tried, lastErr
+			}
+			continue
+		}
+		// 审核拒绝（moderation 是 client_request 的子集，必须先于它判定）：
+		// 默认换号重试 —— 文本审核是否存在账号差异 / 非确定性未复测（旧结论
+		// 「换号同样被拒」是 2026-11-01 图片审核的单点实测），重试成本极低，
+		// attempts 会如实写进日志。仍被拒时落到请求侧返回（或软失败兜底）。
+		// 不计账号故障：审核由请求内容触发，不是账号坏了。
+		if codearts.IsContentModerationError(err) && s.Store.Settings().ModerationRotateRetry {
+			if i == attempts-1 {
+				break
+			}
+			if err := waitRetry(ctx, moderationRetryWait); err != nil {
 				return used, tried, lastErr
 			}
 			continue
