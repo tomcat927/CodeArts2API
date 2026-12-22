@@ -471,6 +471,16 @@
           </div>
 
           <div class="settings-group">
+            <h3>审核拒绝</h3>
+            <label class="check" for="sModerationSoftReply">
+              <input type="checkbox" id="sModerationSoftReply">
+              <span>审核拒绝时返回网关提示（软失败）
+                <span class="check-hint">上游内容审核拒绝（403）时，不再回 400 错误，而是返回一条 200 的网关提示文本（说明请求未送达模型、请改写可疑内容后重试）。Agent 类客户端把 4xx 当不可恢复错误，一次审核拒绝就会中断整个任务；开启后对话得以继续。请求日志仍按「审核」分类记录失败。</span>
+              </span>
+            </label>
+          </div>
+
+          <div class="settings-group">
             <h3>账号调度</h3>
             <label class="check" for="sCreditPriority">
               <input type="checkbox" id="sCreditPriority">

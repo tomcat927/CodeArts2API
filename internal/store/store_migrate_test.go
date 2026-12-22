@@ -81,6 +81,45 @@ func TestOpenMigratesV1SetsCreditPriority(t *testing.T) {
 	})
 }
 
+// TestOpenMigratesV2SetsModerationSoftReply v2 → v3：ModerationSoftReply 是后加的
+// bool 开关，老文件缺字段会被 unmarshal 成零值 false（关闭），迁移必须显式置真 ——
+// 否则存量部署升级后，「审核软失败」会静默变成关闭，Agent 依旧被一次审核拒绝打断。
+// v3 文件里用户显式关闭的值不能被迁移覆盖。
+func TestOpenMigratesV2SetsModerationSoftReply(t *testing.T) {
+	t.Run("v2 文件迁移后默认开启", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "v2.json")
+		v2 := `{"version":2,"accounts":[],"keys":[],"settings":{},"stats":{},"logs":[]}`
+		if err := os.WriteFile(path, []byte(v2), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open v2 文件失败: %v", err)
+		}
+		if !st.Settings().ModerationSoftReply {
+			t.Error("v2 迁移后 ModerationSoftReply 应默认开启")
+		}
+		if st.st.Version != StateVersion {
+			t.Errorf("迁移后 Version = %d，期望 %d", st.st.Version, StateVersion)
+		}
+	})
+
+	t.Run("v3 显式关闭保持关闭", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "v3.json")
+		v3 := `{"version":3,"accounts":[],"keys":[],"settings":{"moderation_soft_reply":false},"stats":{},"logs":[]}`
+		if err := os.WriteFile(path, []byte(v3), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open v3 文件失败: %v", err)
+		}
+		if st.Settings().ModerationSoftReply {
+			t.Error("v3 显式关闭的 ModerationSoftReply 不应被覆盖")
+		}
+	})
+}
+
 // TestOpenRejectsFutureVersion 版本高于本程序时必须报错：
 // 否则旧程序会把不认识的字段静默丢掉，再落盘就造成数据损坏。
 func TestOpenRejectsFutureVersion(t *testing.T) {

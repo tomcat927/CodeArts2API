@@ -291,7 +291,7 @@ body.model = "glm-5.3 "（尾随空格）
 | `InferHub.001001005.400` | 请求参数越界（`temperature` / `max_tokens` / tools 超长等） | `400 invalid_request_error`；**不计账号故障、不换号重试** | `client_request` |
 | `InferHub.001001011.406` | 模型名与 `model-id` 不一致 | `400 invalid_request_error` | `client_request` |
 | `InferHub.001001020.406` | 请求模型不支持多模态（给纯文本模型发图片），HTTP 406 | `400 invalid_request_error`；**不计账号故障、不换号重试** | `client_request` |
-| `ModelArts.81011` | 输入内容命中审核（实测 HTTP 403，`Input image May contain sensitive information`；纯文本被拒时只回模板话术、不带业务码） | `400 invalid_request_error`；**不计账号故障、不换号重试**（换号同样被拒，只会白烧积分） | `moderation` |
+| `ModelArts.81011` | 输入内容命中审核（实测 HTTP 403，`Input image May contain sensitive information`；纯文本被拒时只回模板话术、不带业务码） | `400 invalid_request_error`；**不计账号故障、不换号重试**（换号同样被拒，只会白烧积分）。v0.1.10 起默认改为**软失败**：回 `200` + 网关提示文本（[ADR 0007](adr/0007-moderation-soft-reply.md)），日志分类不变 | `moderation` |
 | `InferHub.002002009.404` | 复合码，末段是真实状态码 | 按末段映射（此处 `404`） | `upstream` |
 | `TM.00001027` | 未通过学生认证（education 通道） | `400`（普通账号不应命中） | `client_request` |
 

@@ -64,6 +64,18 @@ type Settings struct {
 	// CreditPriority 开启「到期积分优先」调度：积分快照显示即将到期额度 > 0
 	// 的健康账号先于其他账号被调度，尽量在其到期前把额度用掉。默认开启。
 	CreditPriority bool `json:"credit_priority"`
+	// ModerationSoftReply 决定「上游内容审核拒绝（HTTP 403 模板话术 /
+	// ModelArts.81011）」时网关怎么答复客户端：
+	//
+	//   - true（默认）：返回一条 200 的正常回复，内容是网关注入的提示文本，
+	//     说明请求未送达模型、请改写或删减可疑内容后重试。Agent 类客户端
+	//     （Claude Code / OpenCode 等）把 4xx 当不可恢复错误，一次审核拒绝
+	//     就会终止整个任务；软回复让对话得以继续。
+	//   - false：维持旧行为，映射为 `400 invalid_request_error`。
+	//
+	// 两种情况下请求日志都记为「审核」分类的失败（err_class=moderation），
+	// 统计口径不变；提示文本见 server 包的 moderationNotice。
+	ModerationSoftReply bool `json:"moderation_soft_reply"`
 	// ClaimAfterHour / ClaimAfterMinute 是每天开始领取的本地时刻。
 	// 运营活动的权益按自然日刷新，所以默认 00:05 领。
 	ClaimAfterHour   int `json:"claim_after_hour"`
@@ -124,7 +136,8 @@ type Stats struct {
 //
 // v1 → v2：新增 Settings.CreditPriority。bool 零值是 false，老文件缺字段
 // 会被 unmarshal 成「关闭」，所以在迁移里显式置真 —— 该功能默认开启。
-const StateVersion = 2
+// v2 → v3：同理，新增 Settings.ModerationSoftReply（审核软失败，默认开启）。
+const StateVersion = 3
 
 // State 是全部持久化状态。
 type State struct {
@@ -184,15 +197,18 @@ func DefaultSettings() Settings {
 		RateLimitConcurrency: 8,
 		AutoClaim:            true,
 		CreditPriority:       true,
-		ClaimAfterHour:       0,
-		ClaimAfterMinute:     5,
-		WriteBackToIDE:       true,
-		LiveTTLSeconds:       10,
-		PluginName:           codearts.PluginName,
-		PluginVersion:        codearts.PluginVersion,
-		IDEName:              codearts.IDEName,
-		IDEVersion:           codearts.IDEVersion,
-		Language:             "zh-cn",
+		// 审核软失败默认开启：Agent 客户端把 4xx 当不可恢复错误，
+		// 一次审核拒绝就终止任务；软回复让 agent 能收到提示并自行改写重试。
+		ModerationSoftReply: true,
+		ClaimAfterHour:      0,
+		ClaimAfterMinute:    5,
+		WriteBackToIDE:      true,
+		LiveTTLSeconds:      10,
+		PluginName:          codearts.PluginName,
+		PluginVersion:       codearts.PluginVersion,
+		IDEName:             codearts.IDEName,
+		IDEVersion:          codearts.IDEVersion,
+		Language:            "zh-cn",
 	}
 }
 
@@ -237,6 +253,9 @@ func (s *Store) migrate() error {
 		case 1:
 			s.st.Settings.CreditPriority = true
 			s.st.Version = 2
+		case 2:
+			s.st.Settings.ModerationSoftReply = true
+			s.st.Version = 3
 		default:
 			return fmt.Errorf("状态文件版本 %d 无法迁移", s.st.Version)
 		}

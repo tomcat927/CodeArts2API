@@ -355,6 +355,7 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		AllowCreditModels *bool             `json:"allow_credit_models"`
 		AllowAnonymous    *bool             `json:"allow_anonymous"`
 		CreditPriority    *bool             `json:"credit_priority"`
+		ModerationSoft    *bool             `json:"moderation_soft_reply"`
 		RateLimitEnabled  *bool             `json:"rate_limit_enabled"`
 		RateLimitQPS      *int              `json:"rate_limit_qps"`
 		RateLimitBurst    *int              `json:"rate_limit_burst"`
@@ -387,6 +388,7 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		setIf(&st.AllowCreditModels, body.AllowCreditModels)
 		setIf(&st.AllowAnonymous, body.AllowAnonymous)
 		setIf(&st.CreditPriority, body.CreditPriority)
+		setIf(&st.ModerationSoftReply, body.ModerationSoft)
 		setIf(&st.RateLimitEnabled, body.RateLimitEnabled)
 		setIf(&st.RateLimitQPS, body.RateLimitQPS)
 		setIf(&st.RateLimitBurst, body.RateLimitBurst)

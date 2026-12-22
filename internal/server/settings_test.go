@@ -88,6 +88,33 @@ func TestSanitizedSettingsExposesCreditPriority(t *testing.T) {
 	}
 }
 
+// TestSanitizedSettingsModerationSoftReply 回归：moderation_soft_reply 必须在
+// sanitizedSettings 白名单里，且 POST 能改写它。
+//
+// 回归背景：credit_priority 上线时漏加白名单，GET 接口里读不到该字段，
+// 控制台回显成默认值，用户看不到真实状态 —— 新增设置必须同步加白名单。
+func TestSanitizedSettingsModerationSoftReply(t *testing.T) {
+	st := store.DefaultSettings()
+	st.ModerationSoftReply = false
+	out := sanitizedSettings(st)
+	if out["moderation_soft_reply"] != false {
+		t.Errorf("moderation_soft_reply = %v，期望 false（设置白名单漏了新字段）", out["moderation_soft_reply"])
+	}
+
+	s := newTestServer(t, 0, 1)
+	if !s.Store.Settings().ModerationSoftReply {
+		t.Error("新状态文件的 ModerationSoftReply 应默认开启")
+	}
+	postSettings(t, s, `{"moderation_soft_reply":false}`)
+	if s.Store.Settings().ModerationSoftReply {
+		t.Error("POST moderation_soft_reply=false 未生效")
+	}
+	postSettings(t, s, `{"moderation_soft_reply":true}`)
+	if !s.Store.Settings().ModerationSoftReply {
+		t.Error("POST moderation_soft_reply=true 未生效")
+	}
+}
+
 // TestSanitizedSettingsHidesAdminPassword 下发给前端的设置里不能出现密码本体。
 func TestSanitizedSettingsHidesAdminPassword(t *testing.T) {
 	st := store.DefaultSettings()

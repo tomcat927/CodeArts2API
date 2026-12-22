@@ -28,6 +28,78 @@ type chatRequest struct {
 	} `json:"messages"`
 }
 
+// moderationNotice 是「审核软失败」时注入给客户端的提示文本。
+//
+// 它不是模型输出：请求根本没送达上游。文案必须满足三点 ——
+// 让人一眼看出这不是模型回答；说清「原样重试同样被拒，别浪费尝试」；
+// 给出可操作的下一步（改写可疑内容 / 拆小任务）。
+const moderationNotice = "【网关提示，不是模型回答】本次请求被上游内容审核拒绝（HTTP 403），没有送达模型。该拦截由请求内容决定：换账号或原样重试同样会被拒。常见诱因：对话里恰好包含敏感内容（整页网页原文、日志、报错样本、图片等）。请改写或删减最近一条消息里的可疑内容后再试；定位不了就拆小任务或另开会话。"
+
+// moderationNoticeLen 是提示文本的字符数（写请求日志的 outLen 用）。
+var moderationNoticeLen = len([]rune(moderationNotice))
+
+// moderationSoftReply 报告这次失败是否走「审核软失败」：开关打开，且错误确实是
+// 上游内容审核拒绝。其他错误（凭据失效、参数越界、网络抖动…）一律维持原语义，
+// 否则客户端会失去「哪里坏了」的信号。
+func (s *Server) moderationSoftReply(err error) bool {
+	return s.Store.Settings().ModerationSoftReply && codearts.IsContentModerationError(err)
+}
+
+// moderationCompletion 构造软失败时返回给 OpenAI 客户端的 chat.completion。
+// 形状与正常补全一致（finish_reason=stop），客户端无需特判。
+func moderationCompletion(model string) []byte {
+	raw, _ := json.Marshal(map[string]any{
+		"id":      "chatcmpl-" + codearts.RandomHex(12),
+		"object":  "chat.completion",
+		"created": time.Now().Unix(),
+		"model":   model,
+		"choices": []any{map[string]any{
+			"index":         0,
+			"message":       map[string]any{"role": "assistant", "content": moderationNotice},
+			"finish_reason": "stop",
+		}},
+	})
+	return raw
+}
+
+// moderationDeltaChunk 构造一条带提示文本的 OpenAI 流式分片，
+// 供 Anthropic 流式路径复用（anthropicStream.consume 只吃 OpenAI 分片）。
+func moderationDeltaChunk() []byte {
+	raw, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{
+			"index": 0,
+			"delta": map[string]any{"role": "assistant", "content": moderationNotice},
+		}},
+	})
+	return raw
+}
+
+// streamModerationNotice 以 OpenAI SSE 输出软失败提示：
+// 事件序列与正常流一致（content 增量 → finish_reason=stop → [DONE]）。
+func streamModerationNotice(w http.ResponseWriter, flusher http.Flusher, model string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+
+	id := "chatcmpl-" + codearts.RandomHex(12)
+	created := time.Now().Unix()
+	chunk := func(delta map[string]any, finish any) {
+		raw, _ := json.Marshal(map[string]any{
+			"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
+			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+	}
+	chunk(map[string]any{"role": "assistant", "content": moderationNotice}, nil)
+	chunk(map[string]any{}, "stop")
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	flusher.Flush()
+}
+
 // handleChatCompletions 是 /v1/chat/completions 的主入口。
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -101,6 +173,15 @@ func (s *Server) blockingChat(w http.ResponseWriter, r *http.Request, body []byt
 		return nil
 	})
 	if err != nil {
+		// 审核软失败：返回 200 + 网关提示文本，让 Agent 客户端把提示当普通回复读，
+		// 对话不至于被一次 400 终止。日志仍按「审核」分类记失败，统计口径不变。
+		if s.moderationSoftReply(err) {
+			s.record(key, acct, model.ID, false, http.StatusOK, start, promptLen, moderationNoticeLen, tried, err)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(moderationCompletion(model.ID))
+			return
+		}
 		e := apierr.From(err)
 		s.record(key, acct, model.ID, false, e.Status, start, promptLen, 0, tried, err)
 		writeErr(w, e.Status, err.Error(), e.OpenAI)
@@ -155,6 +236,13 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, body []byte,
 	if !started {
 		// 上游连一次都没成功：按普通错误返回，客户端能拿到明确的状态码
 		e := apierr.From(err)
+		// 审核软失败：审核拒绝一定发生在首个分片之前（此刻必然 !started），
+		// 仍可用一条合法的 SSE 流收尾 —— 客户端把提示当普通增量读。
+		if s.moderationSoftReply(err) {
+			streamModerationNotice(w, flusher, model.ID)
+			s.record(key, acct, model.ID, true, http.StatusOK, start, promptLen, moderationNoticeLen, tried, err)
+			return
+		}
 		msg := "全部账号均不可用"
 		if err != nil {
 			msg = err.Error()

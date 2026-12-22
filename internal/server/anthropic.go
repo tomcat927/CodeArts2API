@@ -98,6 +98,14 @@ func (s *Server) blockingAnthropic(w http.ResponseWriter, r *http.Request, body 
 		return nil
 	})
 	if err != nil {
+		// 审核软失败：复用 OpenAI 合成响应走同一条 FromOpenAI 转换路径，
+		// 保证两套协议的提示语义一致。
+		if s.moderationSoftReply(err) {
+			out := protocol.FromOpenAI(moderationCompletion(model.ID), model.ID)
+			s.record(key, acct, model.ID, false, http.StatusOK, start, promptLen, moderationNoticeLen, tried, err)
+			writeJSON(w, http.StatusOK, out.Payload)
+			return
+		}
 		e := apierr.From(err)
 		s.record(key, acct, model.ID, false, e.Status, start, promptLen, 0, tried, err)
 		writeAnthropicErr(w, e.Status, e.Anthropic, err.Error())
@@ -152,6 +160,24 @@ func (s *Server) streamAnthropic(w http.ResponseWriter, r *http.Request, body []
 
 	if !started {
 		e := apierr.From(err)
+		// 审核软失败：审核拒绝一定发生在首个分片之前，此刻还没向客户端写任何
+		// 事件，可以用一条合法的 Anthropic SSE 流收尾（message_start →
+		// text 块 → message_stop）。inTok 传 0：提示文本不是模型输出，不冒充用量。
+		if s.moderationSoftReply(err) {
+			h := w.Header()
+			h.Set("Content-Type", "text/event-stream; charset=utf-8")
+			h.Set("Cache-Control", "no-cache")
+			h.Set("Connection", "keep-alive")
+			h.Set("X-Accel-Buffering", "no")
+			h.Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusOK)
+			soft := newAnthropicStream(w, flusher, "msg_"+codearts.RandomHex(12), model.ID, 0)
+			soft.start()
+			_, _ = soft.consume(moderationDeltaChunk())
+			soft.finish("end_turn")
+			s.record(key, acct, model.ID, true, http.StatusOK, start, promptLen, moderationNoticeLen, tried, err)
+			return
+		}
 		msg := "全部账号均不可用"
 		if err != nil {
 			msg = err.Error()
