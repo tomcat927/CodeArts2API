@@ -158,6 +158,26 @@ func TestOpenMigratesV3SetsModerationRotateRetry(t *testing.T) {
 	})
 }
 
+// TestOpenMigratesV4ToV5 v4 → v5：只新增 CreditReviveDate（默认空串 = 今天未执行），
+// 迁移后版本号升到 StateVersion，存量数据不受影响。
+func TestOpenMigratesV4ToV5(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v4.json")
+	v4 := `{"version":4,"accounts":[],"keys":[],"settings":{"credit_revive_date":""},"stats":{},"logs":[]}`
+	if err := os.WriteFile(path, []byte(v4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open v4 文件失败: %v", err)
+	}
+	if st.st.Version != StateVersion {
+		t.Errorf("迁移后 Version = %d，期望 %d", st.st.Version, StateVersion)
+	}
+	if got := st.Settings().CreditReviveDate; got != "" {
+		t.Errorf("CreditReviveDate = %q，期望空串（今天未执行）", got)
+	}
+}
+
 // TestOpenRejectsFutureVersion 版本高于本程序时必须报错：
 // 否则旧程序会把不认识的字段静默丢掉，再落盘就造成数据损坏。
 func TestOpenRejectsFutureVersion(t *testing.T) {

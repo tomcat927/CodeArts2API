@@ -216,3 +216,29 @@ func TestCreditExhaustedRestoredByCreditRefresh(t *testing.T) {
 		t.Fatalf("恢复后应重新参与轮转，实际: %+v", got)
 	}
 }
+
+// TestReviveCreditExhausted 每日解除：只恢复 CreditExhausted 账号，
+// 手动停用（无耗尽标记）的账号保持停用，并返回恢复数量。
+func TestReviveCreditExhausted(t *testing.T) {
+	st := newScheduleStore(t, 3)
+	st.MarkCreditExhausted("a", "耗尽")
+	st.MarkCreditExhausted("b", "耗尽")
+	st.SetAccountEnabled("c", false) // 手动停用
+
+	if n := st.ReviveCreditExhausted(); n != 2 {
+		t.Fatalf("ReviveCreditExhausted = %d，期望 2", n)
+	}
+	for _, id := range []string{"a", "b"} {
+		a := st.Account(id)
+		if a.CreditExhausted || !a.Enabled {
+			t.Errorf("账号 %s 应已解除耗尽停用: exhausted=%v enabled=%v", id, a.CreditExhausted, a.Enabled)
+		}
+	}
+	if c := st.Account("c"); c.Enabled {
+		t.Error("手动停用的账号 c 不应被恢复")
+	}
+	// 再调用一次没有可恢复的账号，返回 0。
+	if n := st.ReviveCreditExhausted(); n != 0 {
+		t.Errorf("第二次 ReviveCreditExhausted = %d，期望 0", n)
+	}
+}

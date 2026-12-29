@@ -400,7 +400,13 @@ func (s *Server) withAccountRetry(ctx context.Context, timeout time.Duration, fn
 	var used *codearts.Account
 	transientWaits := 0
 	tried := 0
-	for i := 0; i < attempts; i++ {
+	// spent 是已消耗的重试预算（不含「积分耗尽换号」）；积分耗尽改成停用该号后
+	// 继续换下一个，直到整个账号池都没有可用账号（NextAccount 返回 nil）。
+	// 2026-12-29 线上：13 个号里 12 个耗尽，MaxRetries=3 用完还没轮到剩下的好号，
+	// 客户端拿到 400。
+	spent := 0
+	exhaustedSwaps := 0
+	for spent < attempts {
 		acct := s.Store.NextAccount()
 		if acct == nil {
 			break
@@ -425,7 +431,8 @@ func (s *Server) withAccountRetry(ctx context.Context, timeout time.Duration, fn
 		}
 		// 临时性故障（并发上限 / 429 / 5xx）：账号本身没问题，退避后重试
 		if codearts.IsTransientUpstream(err) {
-			if i == attempts-1 {
+			spent++
+			if spent >= attempts {
 				break
 			}
 			transientWaits++
@@ -441,7 +448,8 @@ func (s *Server) withAccountRetry(ctx context.Context, timeout time.Duration, fn
 		// 一次抖动就把账号标成 error，而 NextAccount 又只挑 Failures==0 的账号，
 		// 等于永久踢出轮转。它们既不是上游业务错误，也不是请求非法，必须单独判。
 		if codearts.IsTransientNetwork(err) {
-			if i == attempts-1 {
+			spent++
+			if spent >= attempts {
 				break
 			}
 			transientWaits++
@@ -456,7 +464,8 @@ func (s *Server) withAccountRetry(ctx context.Context, timeout time.Duration, fn
 		// attempts 会如实写进日志。仍被拒时落到请求侧返回（或软失败兜底）。
 		// 不计账号故障：审核由请求内容触发，不是账号坏了。
 		if codearts.IsContentModerationError(err) && s.Store.Settings().ModerationRotateRetry {
-			if i == attempts-1 {
+			spent++
+			if spent >= attempts {
 				break
 			}
 			if err := waitRetry(ctx, moderationRetryWait); err != nil {
@@ -468,10 +477,18 @@ func (s *Server) withAccountRetry(ctx context.Context, timeout time.Duration, fn
 		// 继续下一个号（不是直接返回，否则一个没额度的号就会把请求打死）。
 		// 2026-12-08 线上：hw086694980251910 剩余积分 0，此前被当 client_request
 		// 直接返回，导致「每次都 400 且不换号」。
+		//
+		// 耗尽号会被立即停用并从 NextAccount 的候选里排除，因此换号不消耗
+		// MaxRetries 的次数预算 —— 一直换到账号池里没有可用账号（NextAccount
+		// 返回 nil）才停。2026-12-29 线上：13 个号里 12 个耗尽，MaxRetries=3
+		// 打满后还剩有额度的号没轮到，客户端拿到 400。
 		if codearts.IsCreditExhausted(err) {
 			s.Store.MarkCreditExhausted(acct.ID, err.Error())
 			s.persist()
-			if i == attempts-1 {
+			exhaustedSwaps++
+			// 兜底：正常情况下耗尽号已被停用，NextAccount 不会再选中它，
+			// 这里防止标记异常（如账号未被成功停用）时死循环。
+			if exhaustedSwaps > len(accts) {
 				break
 			}
 			continue
@@ -483,6 +500,7 @@ func (s *Server) withAccountRetry(ctx context.Context, timeout time.Duration, fn
 			return used, tried, lastErr
 		}
 		s.Store.MarkAccountResult(acct.ID, false, err.Error())
+		spent++
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("全部账号均不可用")

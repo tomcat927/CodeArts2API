@@ -10,6 +10,7 @@ import (
 
 	"codearts2api/internal/apierr"
 	"codearts2api/internal/codearts"
+	"codearts2api/internal/store"
 )
 
 // 每日自动领取运营活动福利。
@@ -41,6 +42,7 @@ func (s *Server) StartClaimLoop(ctx context.Context) {
 		case <-time.After(8 * time.Second):
 		}
 		s.RunDailyClaim(ctx)
+		s.RunDailyRevive(ctx)
 
 		ticker := time.NewTicker(claimTickInterval)
 		defer ticker.Stop()
@@ -50,9 +52,37 @@ func (s *Server) StartClaimLoop(ctx context.Context) {
 				return
 			case <-ticker.C:
 				s.RunDailyClaim(ctx)
+				s.RunDailyRevive(ctx)
 			}
 		}
 	}()
+}
+
+// RunDailyRevive 每天凌晨（领取窗口打开后）统一解除一次「积分耗尽」停用。
+//
+// 耗尽号在前一天被请求路径打回 TM.00001050 后会被停用退出轮转；新一天
+// 华为日额度刷新 / 签到领积分到账后，由这里把标记清掉并重新启用，让账号池
+// 自动恢复（不必等后台积分刷新逐号探测）。按本地日期去重，每天只做一次。
+// 手动停用（非 CreditExhausted）的账号不会被误启用。
+func (s *Server) RunDailyRevive(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	st := s.Store.Settings()
+	now := time.Now()
+	if !claimWindowOpen(now, st.ClaimAfterHour, st.ClaimAfterMinute) {
+		return
+	}
+	today := now.Format("2006-01-02")
+	if st.CreditReviveDate == today {
+		return
+	}
+	n := s.Store.ReviveCreditExhausted()
+	s.Store.UpdateSettings(func(st *store.Settings) { st.CreditReviveDate = today })
+	s.persist()
+	if n > 0 {
+		log.Printf("每日解除积分耗尽停用：恢复 %d 个账号", n)
+	}
 }
 
 // RunDailyClaim 对尚未领取过的账号各领一次当日活动福利。

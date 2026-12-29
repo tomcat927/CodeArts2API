@@ -88,6 +88,10 @@ type Settings struct {
 	// 运营活动的权益按自然日刷新，所以默认 00:05 领。
 	ClaimAfterHour   int `json:"claim_after_hour"`
 	ClaimAfterMinute int `json:"claim_after_minute"`
+	// CreditReviveDate 是最近一次「每日解除积分耗尽停用」的本地日期（yyyy-mm-dd）。
+	// 每天领取窗口打开后运行一次：把 CreditExhausted 的号清标记并重新启用，
+	// 让它们在新一天额度刷新后重新参与轮转；手动停用的号不受影响。
+	CreditReviveDate string `json:"credit_revive_date,omitempty"`
 	// WriteBackToIDE 允许把续期结果回写 state.vscdb。
 	WriteBackToIDE bool `json:"write_back_to_ide"`
 	// LiveTTLSeconds 是重读 IDE 会话的缓存时长。
@@ -146,7 +150,10 @@ type Stats struct {
 // 会被 unmarshal 成「关闭」，所以在迁移里显式置真 —— 该功能默认开启。
 // v2 → v3：同理，新增 Settings.ModerationSoftReply（审核软失败，默认开启）。
 // v3 → v4：同理，新增 Settings.ModerationRotateRetry（审核换号重试，默认开启）。
-const StateVersion = 4
+// v4 → v5：新增 Settings.CreditReviveDate（每日解除积分耗尽停用的去重日期；
+// 空串即「今天还没做」，不需要在迁移里赋值，但升级一版让老程序遇到新状态文件
+// 时拒绝读写，不静默丢字段）。
+const StateVersion = 5
 
 // State 是全部持久化状态。
 type State struct {
@@ -271,6 +278,9 @@ func (s *Store) migrate() error {
 		case 3:
 			s.st.Settings.ModerationRotateRetry = true
 			s.st.Version = 4
+		case 4:
+			// v5 只新增 CreditReviveDate（去重日期），缺省空串即「今天未执行」。
+			s.st.Version = 5
 		default:
 			return fmt.Errorf("状态文件版本 %d 无法迁移", s.st.Version)
 		}
@@ -933,7 +943,8 @@ func (s *Store) SetAccountSession(id string, sess *codearts.Session) bool {
 // 面向上游 TM.00001050 的实证：该号没额度了，选中它必然 400。这里同时置
 // CreditExhausted 与 Enabled=false（双重保险，且控制台可见）。这是**可逆**的：
 // 后台积分刷新循环（SetAccountCredit）一旦发现剩余额度恢复，会清掉标记，
-// 运营也可在控制台手动重新启用。
+// 运营也可在控制台手动重新启用；此外每天凌晨的 ReviveCreditExhausted 会
+// 统一解除耗尽停用，让账号在新一天重新参与轮转。
 func (s *Store) MarkCreditExhausted(id, note string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -949,6 +960,29 @@ func (s *Store) MarkCreditExhausted(id, note string) {
 		}
 		return
 	}
+}
+
+// ReviveCreditExhausted 解除所有「积分耗尽」停用的账号：清掉标记并重新启用。
+//
+// 每天凌晨运行一次（见 server.RunDailyRevive），让前一天耗尽被停用的账号
+// 在新一天重新参与轮转（华为每日签到积分 / 日额度刷新后即可恢复正常）；
+// 若额度其实仍为 0，下一次请求会再被上游打回 TM.00001050 并重新停用。
+// 只动 CreditExhausted 标记，**不碰**手动停用或其它原因停用的账号。
+// 返回解除的账号数。
+func (s *Store) ReviveCreditExhausted() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, a := range s.st.Accounts {
+		if !a.CreditExhausted {
+			continue
+		}
+		a.CreditExhausted = false
+		a.Enabled = true
+		a.LastErr = ""
+		n++
+	}
+	return n
 }
 
 // MarkAccountResult 记录一次账号调用结果。

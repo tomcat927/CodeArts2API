@@ -115,3 +115,54 @@ func TestRefreshAccountCreditsRevivesExhaustedDisabled(t *testing.T) {
 		t.Error("应写入积分刷新时间")
 	}
 }
+
+// TestRunDailyReviveRevivesOnlyCreditExhausted 每天凌晨解除耗尽停用：
+// CreditExhausted 号恢复启用；手动停用的号不受影响；同一天只做一次。
+func TestRunDailyReviveRevivesOnlyCreditExhausted(t *testing.T) {
+	s := newAdminTestServer(t, "a", "b", "c")
+	s.Store.MarkCreditExhausted("b", "TM.00001050 积分耗尽")
+	s.Store.SetAccountEnabled("c", false) // 手动停用
+	openClaimWindow(s)
+
+	s.RunDailyRevive(context.Background())
+
+	b := s.Store.Account("b")
+	if b.CreditExhausted || !b.Enabled {
+		t.Errorf("耗尽号 b 应被解除停用: exhausted=%v enabled=%v", b.CreditExhausted, b.Enabled)
+	}
+	if c := s.Store.Account("c"); c.Enabled {
+		t.Error("手动停用的号 c 不应被每日解除恢复")
+	}
+	if got := s.Store.Settings().CreditReviveDate; got != time.Now().Format("2006-01-02") {
+		t.Errorf("CreditReviveDate = %q，期望今天", got)
+	}
+
+	// 同一天再次耗尽不应再次解除（按本地日期去重，每天只做一次）。
+	s.Store.MarkCreditExhausted("a", "耗尽")
+	s.RunDailyRevive(context.Background())
+	if a := s.Store.Account("a"); !a.CreditExhausted || a.Enabled {
+		t.Errorf("同一天第二次 RunDailyRevive 不应再解除: exhausted=%v enabled=%v", a.CreditExhausted, a.Enabled)
+	}
+}
+
+// TestRunDailyReviveWaitsForWindow 未到领取窗口（默认 00:05 之后）前不解除。
+func TestRunDailyReviveWaitsForWindow(t *testing.T) {
+	s := newAdminTestServer(t, "a", "b")
+	s.Store.MarkCreditExhausted("b", "耗尽")
+	// 把窗口设到当天结束之后的时刻（23:59），确保当前时间不在窗口内。
+	now := time.Now()
+	hour, minute := 23, 59
+	if now.Hour() == 23 && now.Minute() >= 59 {
+		t.Skip("当前恰在 23:59，跳过窗口未打开用例")
+	}
+	s.Store.UpdateSettings(func(st *store.Settings) {
+		st.ClaimAfterHour = hour
+		st.ClaimAfterMinute = minute
+	})
+
+	s.RunDailyRevive(context.Background())
+
+	if b := s.Store.Account("b"); !b.CreditExhausted || b.Enabled {
+		t.Errorf("窗口未打开不应解除停用: exhausted=%v enabled=%v", b.CreditExhausted, b.Enabled)
+	}
+}
